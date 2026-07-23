@@ -28,11 +28,17 @@ public struct ArkConfig {
         var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if !trimmed.contains("://") { trimmed = "https://" + trimmed }
-        while trimmed.hasSuffix("/") { trimmed.removeLast() }
-        if !trimmed.hasSuffix("/chat/completions") { trimmed += "/chat/completions" }
-        guard let url = URL(string: trimmed), url.scheme != nil,
-              let host = url.host, !host.isEmpty else { return nil }
-        return url
+        // 只动 path，query 和 fragment 原样留着——Azure OpenAI 那种 ?api-version=… 不能丢
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme, !scheme.isEmpty,
+              let host = components.host, !host.isEmpty else { return nil }
+        var path = components.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if !path.lowercased().hasSuffix("/chat/completions") {
+            path += "/chat/completions"
+        }
+        components.path = path
+        return components.url
     }
 }
 

@@ -41,6 +41,8 @@ final class AppState: ObservableObject {
     private var hideTask: Task<Void, Never>?
     /// 会话代数：旧会话的异步回调不允许影响新会话
     private var generation = 0
+    /// 正在启动录音（phase 还没来得及变成 .recording）
+    private var startingUp = false
 
     var isRecording: Bool { phase == .recording }
 
@@ -82,6 +84,10 @@ final class AppState: ObservableObject {
     func toggle() {
         switch phase {
         case .idle, .done, .failed:
+            // startRecording 要 await 焦点检测（Chromium 场景要等 200ms）才会把 phase 置成
+            // .recording，这中间再按一次快捷键会并发起第二路录音，重复 installTap 直接崩。
+            guard !startingUp else { return }
+            startingUp = true
             Task { await startRecording() }
         case .recording:
             Task { await stopAndFinalize() }
@@ -93,6 +99,7 @@ final class AppState: ObservableObject {
     // MARK: - 开始录音
 
     private func startRecording() async {
+        defer { startingUp = false } // 函数返回时录音要么已经跑起来，要么已经失败退出
         guard settings.hasASRCredentials else {
             showTransient(.failed("请先在设置里填写火山语音 API Key"), seconds: 3)
             NSApp.sendAction(#selector(AppDelegate.openSettings), to: nil, from: nil)
@@ -111,6 +118,8 @@ final class AppState: ObservableObject {
         let snap = trusted
             ? await FocusDetector.capture()
             : FocusSnapshot(mode: .clipboard, isSecure: false, appName: "", element: nil)
+        // 焦点检测是异步的，等它的这段时间里会话可能已经被取消/重开
+        guard generation == gen else { return }
         snapshot = snap
         isTextInputMode = snap.mode == .textInput
         targetAppName = snap.appName

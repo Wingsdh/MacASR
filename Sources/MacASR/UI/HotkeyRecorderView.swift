@@ -15,6 +15,7 @@ final class HotkeyCaptureButton: NSButton {
     }
 
     private(set) var isRecording = false
+    private var windowObservers: [NSObjectProtocol] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -50,6 +51,7 @@ final class HotkeyCaptureButton: NSButton {
         isRecording = true
         title = "请按下新快捷键…"
         window?.makeFirstResponder(self)
+        observeWindow()
         onRecordingChanged?(true)
     }
 
@@ -57,7 +59,41 @@ final class HotkeyCaptureButton: NSButton {
         guard isRecording else { return }
         isRecording = false
         title = idleTitle
+        stopObservingWindow()
         onRecordingChanged?(false)
+    }
+
+    /// 录制期间全局热键是注销状态，收尾必须万无一失：
+    /// 关窗、最小化、切到别的 App、视图被 SwiftUI 摘掉，AppKit 都不会发 resignFirstResponder，
+    /// 漏掉任何一条，用户的快捷键就一直是死的，只能重启 App。
+    private func observeWindow() {
+        guard let window else { return }
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.willCloseNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didResignKeyNotification,
+        ]
+        windowObservers = names.map { name in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                self?.endRecording()
+            }
+        }
+    }
+
+    private func stopObservingWindow() {
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
+        windowObservers.removeAll()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        // 切 Tab / 视图树重建时视图会被摘下来，同样得收尾
+        if newWindow !== window { endRecording() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    deinit {
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
     // ⌘ 组合键先走 performKeyEquivalent，其余走 keyDown，两条路都要拦

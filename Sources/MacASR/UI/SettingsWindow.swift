@@ -5,6 +5,7 @@ import SwiftUI
 final class SettingsWindowController {
     /// 自动化测试要拿到它做真实按键投递
     let window: NSWindow
+    private var closeObserver: NSObjectProtocol?
 
     init(state: AppState, initialTab: SettingsView.Tab = .general) {
         window = NSWindow(
@@ -21,6 +22,19 @@ final class SettingsWindowController {
                 .environmentObject(state.settings)
                 .environmentObject(state.corrections))
         window.center()
+
+        // 兜底：不管录制快捷键时窗口是怎么被关掉的，关完一定把全局热键装回去
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { state.applyHotkey() }
+        }
+    }
+
+    deinit {
+        if let closeObserver {
+            NotificationCenter.default.removeObserver(closeObserver)
+        }
     }
 
     func show() {

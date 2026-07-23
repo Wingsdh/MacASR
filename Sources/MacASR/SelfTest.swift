@@ -17,6 +17,9 @@ enum SelfTest {
         let detail: String
     }
 
+    /// 全部用例数（跑过的 + 跳过的），加用例时同步改这里
+    private static let expectedCaseCount = 30
+
     private static var results: [Result] = []
     private static var skipped: [String] = []
     private static var logHandle: FileHandle?
@@ -62,6 +65,10 @@ enum SelfTest {
             NSPasteboard.general.setString(clipboardBackup, forType: .string)
         }
 
+        // 用例总数写死一个期望值：断言被 early return 顺手吞掉时，分母缩水要能看出来
+        check("用例总数符合预期（防止断言被静默跳过）", results.count + skipped.count == expectedCaseCount,
+              "实跑 \(results.count) + 跳过 \(skipped.count)，期望 \(expectedCaseCount)")
+
         let failed = results.filter { !$0.passed }
         say("\n=== \(results.count - failed.count)/\(results.count) 通过"
             + (skipped.isEmpty ? "" : "，\(skipped.count) 跳过") + " ===")
@@ -99,7 +106,8 @@ enum SelfTest {
     // MARK: - 2. AppKit 文本框的 ⌘V / ⌘A / ⌘X
 
     private static func testPasteIntoPlainTextField() async {
-        guard requireKeyboard("⌘V 能粘进 AppKit 文本框") else { return }
+        guard requireKeyboard("⌘V 能粘进 AppKit 文本框"),
+              requireKeyboard("⌘A/⌘X 能全选剪切") else { return }
         let secret = "sk-selftest-\(UUID().uuidString.prefix(8))"
         let window = makeWindow(title: "自检 · 粘贴")
         let field = NSTextField(frame: NSRect(x: 12, y: 12, width: 300, height: 24))
@@ -158,8 +166,14 @@ enum SelfTest {
         await settle(seconds: 0.2)
         let responder = String(describing: type(of: window.firstResponder ?? window))
         check("Tab 能把焦点送进 SwiftUI 输入框",
-              !(window.firstResponder is NSWindow) && window.firstResponder != nil,
-              "第一响应者 = \(responder)")
+              window.firstResponder is NSTextView, "第一响应者 = \(responder)")
+
+        // 焦点在不在，敲一个字符最作数
+        await press(kVK_ANSI_Z, "z", [], in: window)
+        await settle(seconds: 0.2)
+        check("SwiftUI 输入框收得到键盘输入", box.value.contains("z"), "binding = 「\(box.value)」")
+        box.value = ""
+        await settle(seconds: 0.1)
 
         if requireKeyboard("⌘V 能粘进 SwiftUI 输入框并回写 binding") {
             setClipboard(secret)
@@ -188,12 +202,16 @@ enum SelfTest {
         let before = credentialValues(state)
         window.makeFirstResponder(window.contentView)
         var stops = 0
-        var sawSecure = false
+        var secureStops = 0
+        var lastWasSecure = false
         for _ in 0..<12 {
             await press(kVK_Tab, "\t", [], in: window)
             guard let editor = window.firstResponder as? NSTextView else { continue }
             stops += 1
-            sawSecure = sawSecure || String(describing: type(of: editor)).contains("Secure")
+            let isSecure = String(describing: type(of: editor)).contains("Secure")
+            // 连续两站都是安全框才算两个不同字段（同一个框不会连着停两次）
+            if isSecure, !lastWasSecure { secureStops += 1 }
+            lastWasSecure = isSecure
             await press(kVK_ANSI_A, "a", [], in: window)
         }
         await settle(seconds: 0.3)
@@ -204,7 +222,8 @@ enum SelfTest {
         let changed = zip(before, after).filter { $0 != $1 }.count
         check("凭证页 5 个输入框都能打字并写回设置", changed >= 5,
               "\(stops) 次进到输入框，\(changed)/5 项配置被改到")
-        check("密钥框用的是安全输入框", sawSecure)
+        check("密钥框走的是安全输入框（至少两处）", secureStops >= 2,
+              "遇到 \(secureStops) 个安全输入框")
 
         if window.isKeyWindow {
             let secret = "settings-\(UUID().uuidString.prefix(8))"
@@ -220,7 +239,9 @@ enum SelfTest {
                   credentialValues(state).map { String($0.prefix(12)) }.joined(separator: " | "))
         } else {
             skip("设置窗口里 ⌘V 能粘进去并回写设置",
-                 "本次运行拿不到 App 激活权限，窗口成不了 key window；粘贴链路已由前面的面板用例覆盖")
+                 canDriveKeyboard
+                    ? "面板用例已覆盖粘贴链路，仅设置窗口这一处成不了 key window"
+                    : "⚠️ 全部键盘用例都被跳过了，粘贴链路本次零覆盖")
         }
 
         window.orderOut(nil)
@@ -245,6 +266,10 @@ enum SelfTest {
         await settle()
         check("点一下进入录制状态", button.isRecording && recordingStates.first == true,
               "isRecording=\(button.isRecording)")
+        // 拿不到第一响应者的话，修饰键预览和「失焦即收尾」都会悄悄失效，
+        // 而 isRecording/captured 这两个指标靠视图树的 performKeyEquivalent 兜底照样能满足
+        check("录制中按钮是第一响应者", window.firstResponder === button,
+              "第一响应者 = \(String(describing: type(of: window.firstResponder ?? window)))")
 
         // 5b. 无修饰键的普通键要被拒绝，且保持录制
         await press(kVK_ANSI_B, "b", [], in: window)
@@ -282,6 +307,30 @@ enum SelfTest {
         check("F13 裸键可以直接当快捷键", captured?.0 == UInt32(kVK_F13) && captured?.1 == 0,
               captured.map { "keyCode=\($0.0) mods=\($0.1)" } ?? "什么都没录到")
 
+        // 5g. 录制中途关窗：必须自动收尾，否则全局热键一直是注销状态，只能重启 App
+        recordingStates.removeAll()
+        button.beginRecording()
+        await settle()
+        window.performClose(nil)
+        await settle(seconds: 0.3)
+        check("录制中关窗会自动收尾（不然全局热键就废了）",
+              !button.isRecording && recordingStates.last == false,
+              "isRecording=\(button.isRecording) 状态序列=\(recordingStates)")
+
+        // 5h. 视图被摘掉（切 Tab / SwiftUI 重建视图树）同样要收尾
+        let host = makeWindow(title: "自检 · 快捷键收尾")
+        host.contentView?.addSubview(button)
+        await show(window: host, focus: button)
+        recordingStates.removeAll()
+        button.beginRecording()
+        await settle()
+        button.removeFromSuperview()
+        await settle(seconds: 0.2)
+        check("录制中视图被摘掉也会收尾",
+              !button.isRecording && recordingStates.last == false,
+              "isRecording=\(button.isRecording) 状态序列=\(recordingStates)")
+
+        host.orderOut(nil)
         window.orderOut(nil)
     }
 

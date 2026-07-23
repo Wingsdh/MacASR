@@ -179,6 +179,10 @@ final class ArkRequestTests: XCTestCase {
             "  https://y.example.com/v1  ": "https://y.example.com/v1/chat/completions",
             // 漏掉协议头就当 https
             "api.deepseek.com/v1": "https://api.deepseek.com/v1/chat/completions",
+            // Azure OpenAI：query 参数不能被吃掉
+            "https://x.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-02-01":
+                "https://x.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-02-01",
+            "https://x.example.com:8080/v1": "https://x.example.com:8080/v1/chat/completions",
         ]
         for (input, expected) in cases {
             let config = ArkConfig(apiKey: "k", model: "m", baseURL: input)

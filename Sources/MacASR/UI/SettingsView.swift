@@ -36,6 +36,7 @@ struct SecretField: View {
     var identifier: String
 
     @State private var revealed = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -48,9 +49,15 @@ struct SecretField: View {
             }
             .textFieldStyle(.roundedBorder)
             .accessibilityIdentifier(identifier)
+            .focused($focused)
 
             Button {
+                // 切换显示会换掉整个输入框视图，焦点会掉回窗口，得手动还回去
+                let wasFocused = focused
                 revealed.toggle()
+                if wasFocused {
+                    DispatchQueue.main.async { focused = true }
+                }
             } label: {
                 Image(systemName: revealed ? "eye.slash" : "eye")
             }

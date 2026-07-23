@@ -48,6 +48,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] phase in self?.updateStatusIcon(for: phase) }
             .store(in: &cancellables)
+
+        // 改完快捷键，菜单里那行「开始听写（⌥Space）」也得跟着变
+        appState.settings.$hotkeyKeyCode
+            .combineLatest(appState.settings.$hotkeyModifiers)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in
+                guard let self else { return }
+                self.updateStatusIcon(for: self.appState.phase)
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - 菜单栏
