@@ -163,3 +163,80 @@ final class ArkClientTests: XCTestCase {
         XCTAssertEqual(ArkClient.stripDecorations(" 早上好。\n"), "早上好。")
     }
 }
+
+final class ArkRequestTests: XCTestCase {
+    private func body(_ config: ArkConfig) throws -> [String: Any] {
+        let request = try ArkClient(config: config).makeRequest(text: "今天天气不错", glossary: "「链接」应为「连接」")
+        return try XCTUnwrap(
+            JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+    }
+
+    func testBaseURLJoin() throws {
+        let cases = [
+            "https://ark.cn-beijing.volces.com/api/v3": "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+            "https://api.openai.com/v1/": "https://api.openai.com/v1/chat/completions",
+            "https://x.example.com/v1/chat/completions": "https://x.example.com/v1/chat/completions",
+            "  https://y.example.com/v1  ": "https://y.example.com/v1/chat/completions",
+            // 漏掉协议头就当 https
+            "api.deepseek.com/v1": "https://api.deepseek.com/v1/chat/completions",
+        ]
+        for (input, expected) in cases {
+            let config = ArkConfig(apiKey: "k", model: "m", baseURL: input)
+            XCTAssertEqual(config.completionsURL?.absoluteString, expected, "输入 \(input)")
+        }
+    }
+
+    func testInvalidBaseURLThrows() {
+        for bad in ["", "   ", "https://", "not a url"] {
+            let client = ArkClient(config: ArkConfig(apiKey: "k", model: "m", baseURL: bad))
+            XCTAssertThrowsError(try client.makeRequest(text: "x", glossary: ""), "输入「\(bad)」")
+        }
+    }
+
+    func testThinkingOnlyWhenEnabled() throws {
+        let on = try body(ArkConfig(apiKey: "k", model: "m", disableThinking: true))
+        XCTAssertEqual((on["thinking"] as? [String: String])?["type"], "disabled")
+        let off = try body(ArkConfig(apiKey: "k", model: "m", disableThinking: false))
+        XCTAssertNil(off["thinking"], "别家 OpenAI 兼容服务商会因为这个字段报 400")
+    }
+
+    func testModelAndAuthHeader() throws {
+        let config = ArkConfig(apiKey: "sk-abc", model: "my-model")
+        let request = try ArkClient(config: config).makeRequest(text: "x", glossary: "")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer sk-abc")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(try body(config)["model"] as? String, "my-model")
+    }
+
+    func testGlossaryGoesIntoSystemPrompt() throws {
+        let messages = try XCTUnwrap(
+            body(ArkConfig(apiKey: "k", model: "m"))["messages"] as? [[String: String]])
+        XCTAssertEqual(messages.count, 2)
+        XCTAssertEqual(messages[0]["role"], "system")
+        XCTAssertTrue(messages[0]["content"]?.contains("「链接」应为「连接」") == true)
+        XCTAssertEqual(messages[1]["content"], "今天天气不错")
+    }
+}
+
+final class VolcAuthTests: XCTestCase {
+    func testAPIKeyHeadersOnly() {
+        let client = VolcASRClient(config: VolcASRConfig(
+            apiKey: "my-key", resourceID: "volc.seedasr.sauc.duration"))
+        let headers = client.buildHeaders()
+        XCTAssertEqual(headers["X-Api-Key"], "my-key")
+        XCTAssertEqual(headers["X-Api-Resource-Id"], "volc.seedasr.sauc.duration")
+        XCTAssertEqual(headers["X-Api-Sequence"], "-1")
+        XCTAssertNotNil(UUID(uuidString: headers["X-Api-Request-Id"] ?? ""))
+        XCTAssertNotNil(UUID(uuidString: headers["X-Api-Connect-Id"] ?? ""))
+        // 传统鉴权已经删掉，别再冒出来
+        XCTAssertNil(headers["X-Api-App-Key"])
+        XCTAssertNil(headers["X-Api-Access-Key"])
+    }
+
+    func testRequestIDIsPerConnection() {
+        let config = VolcASRConfig(apiKey: "k")
+        let first = VolcASRClient(config: config).buildHeaders()["X-Api-Request-Id"]
+        let second = VolcASRClient(config: config).buildHeaders()["X-Api-Request-Id"]
+        XCTAssertNotEqual(first, second)
+    }
+}
