@@ -4,11 +4,8 @@ import os
 /// 火山「豆包流式语音识别大模型」v3 WebSocket 客户端。
 /// 协议细节来源：官方文档 docs.volcengine.com/docs/6561/1354869
 public struct VolcASRConfig {
-    /// 新版控制台 API Key（单头鉴权，推荐）
+    /// 新版控制台 API Key（单头 X-Api-Key 鉴权）
     public var apiKey: String
-    /// 旧版控制台 App ID + Access Token 鉴权
-    public var appID: String
-    public var accessToken: String
     /// 2.0 模型小时版 volc.seedasr.sauc.duration / 并发版 volc.seedasr.sauc.concurrent
     /// 1.0 模型小时版 volc.bigasr.sauc.duration / 并发版 volc.bigasr.sauc.concurrent
     public var resourceID: String
@@ -21,8 +18,6 @@ public struct VolcASRConfig {
 
     public init(
         apiKey: String,
-        appID: String = "",
-        accessToken: String = "",
         resourceID: String = "volc.seedasr.sauc.duration",
         endpoint: String = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
         modelName: String = "bigmodel",
@@ -30,8 +25,6 @@ public struct VolcASRConfig {
         hotwords: [String] = []
     ) {
         self.apiKey = apiKey
-        self.appID = appID
-        self.accessToken = accessToken
         self.resourceID = resourceID
         self.endpoint = endpoint
         self.modelName = modelName
@@ -200,22 +193,14 @@ public final class VolcASRClient: NSObject, StreamingASR {
 
     // MARK: - 鉴权与配置
 
-    private func buildHeaders() -> [String: String] {
-        var headers: [String: String] = [
+    func buildHeaders() -> [String: String] {
+        [
+            "X-Api-Key": config.apiKey,
             "X-Api-Resource-Id": config.resourceID,
             "X-Api-Request-Id": UUID().uuidString,
             "X-Api-Connect-Id": UUID().uuidString,
             "X-Api-Sequence": "-1",
         ]
-        if !config.apiKey.isEmpty {
-            // 新版控制台：单头 API Key 鉴权
-            headers["X-Api-Key"] = config.apiKey
-        } else {
-            // 旧版控制台：App ID + Access Token
-            headers["X-Api-App-Key"] = config.appID
-            headers["X-Api-Access-Key"] = config.accessToken
-        }
-        return headers
     }
 
     private func buildRequestPayload() -> [String: Any] {

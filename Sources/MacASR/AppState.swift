@@ -24,9 +24,11 @@ final class AppState: ObservableObject {
     @Published var audioLevel: Float = 0
     @Published var isTextInputMode = false
     @Published var targetAppName = ""
+    /// 热键注册失败（组合被系统或别的 App 占了）
+    @Published var hotkeyUnavailable = false
 
-    let settings = AppSettings.shared
-    let corrections = CorrectionStore()
+    let settings: AppSettings
+    let corrections: CorrectionStore
 
     private let audio = AudioCapture()
     private let injector = TextInjector()
@@ -41,6 +43,12 @@ final class AppState: ObservableObject {
     private var generation = 0
 
     var isRecording: Bool { phase == .recording }
+
+    /// 自检模式会塞进独立的配置和纠错集目录，别污染用户真实设置
+    init(settings: AppSettings = .shared, correctionsDirectory: URL? = nil) {
+        self.settings = settings
+        self.corrections = CorrectionStore(directory: correctionsDirectory)
+    }
 
     // MARK: - 生命周期
 
@@ -57,7 +65,9 @@ final class AppState: ObservableObject {
     }
 
     func applyHotkey() {
-        hotkey.register(keyCode: settings.hotkeyKeyCode, modifiers: settings.hotkeyModifiers)
+        hotkeyUnavailable = !hotkey.register(
+            keyCode: settings.hotkeyKeyCode, modifiers: settings.hotkeyModifiers)
+        objectWillChange.send() // hotkeyDescription 是计算属性，手动催一次刷新
     }
 
     /// 录制快捷键时要暂停全局热键，避免按键被自己吃掉
@@ -111,8 +121,6 @@ final class AppState: ObservableObject {
             .map(\.right)
         let client = VolcASRClient(config: VolcASRConfig(
             apiKey: settings.asrAPIKey,
-            appID: settings.asrAppID,
-            accessToken: settings.asrAccessToken,
             resourceID: settings.asrResourceID,
             hotwords: hotwords))
         asr = client
@@ -190,10 +198,14 @@ final class AppState: ObservableObject {
         // LLM 终稿纠错
         var corrected = rawText
         var llmNote = ""
-        if settings.llmEnabled, settings.hasArkCredentials {
+        if settings.llmEnabled, settings.hasLLMCredentials {
             phase = .correcting
             do {
-                let ark = ArkClient(config: ArkConfig(apiKey: settings.arkAPIKey, model: settings.arkModel))
+                let ark = ArkClient(config: ArkConfig(
+                    apiKey: settings.llmAPIKey,
+                    model: settings.llmModel,
+                    baseURL: settings.llmBaseURL,
+                    disableThinking: settings.llmDisableThinking))
                 corrected = corrections.apply(try await ark.correct(rawText, glossary: corrections.glossaryPrompt()))
             } catch {
                 llmNote = "（AI 纠错失败，保留原文）"
