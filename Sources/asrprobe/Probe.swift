@@ -4,16 +4,14 @@ import MacASRCore
 /// 命令行探针：把一个 16k/16bit/mono 的 wav（或裸 pcm）流式送给火山识别，打印过程和终稿。
 /// 用法：
 ///   swift run asrprobe --key <API_KEY> --file test.wav [--realtime]
-///   也可用环境变量 VOLC_API_KEY / VOLC_APP_ID / VOLC_TOKEN / VOLC_RESOURCE_ID
+///   也可用环境变量 VOLC_API_KEY / VOLC_RESOURCE_ID / VOLC_ENDPOINT
 @main
 struct Probe {
     static func main() async {
         let env = ProcessInfo.processInfo.environment
         var apiKey = env["VOLC_API_KEY"] ?? ""
-        var appID = env["VOLC_APP_ID"] ?? ""
-        var token = env["VOLC_TOKEN"] ?? ""
-        var resourceID = env["VOLC_RESOURCE_ID"] ?? "volc.bigasr.sauc.duration"
-        var endpoint = env["VOLC_ENDPOINT"] ?? "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel"
+        var resourceID = env["VOLC_RESOURCE_ID"] ?? "volc.seedasr.sauc.duration"
+        var endpoint = env["VOLC_ENDPOINT"] ?? "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
         var file: String?
         var realtime = false
 
@@ -22,8 +20,6 @@ struct Probe {
             let arg = args.removeFirst()
             switch arg {
             case "--key": apiKey = args.isEmpty ? "" : args.removeFirst()
-            case "--app-id": appID = args.isEmpty ? "" : args.removeFirst()
-            case "--token": token = args.isEmpty ? "" : args.removeFirst()
             case "--resource": resourceID = args.isEmpty ? "" : args.removeFirst()
             case "--endpoint": endpoint = args.isEmpty ? "" : args.removeFirst()
             case "--file": file = args.isEmpty ? nil : args.removeFirst()
@@ -43,8 +39,8 @@ struct Probe {
             """)
             exit(64)
         }
-        guard !apiKey.isEmpty || (!appID.isEmpty && !token.isEmpty) else {
-            print("缺少凭证：--key 或 (--app-id + --token)")
+        guard !apiKey.isEmpty else {
+            print("缺少凭证：--key <API_KEY> 或环境变量 VOLC_API_KEY")
             exit(64)
         }
 
@@ -56,8 +52,7 @@ struct Probe {
         print("📤 音频 \(pcm.count) 字节（约 \(String(format: "%.1f", Double(pcm.count) / 32000)) 秒）")
 
         let client = VolcASRClient(config: VolcASRConfig(
-            apiKey: apiKey, appID: appID, accessToken: token,
-            resourceID: resourceID, endpoint: endpoint))
+            apiKey: apiKey, resourceID: resourceID, endpoint: endpoint))
 
         var finalText = ""
         client.onPartial = { text in

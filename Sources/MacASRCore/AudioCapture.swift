@@ -46,7 +46,10 @@ public final class AudioCapture {
     }
 
     public func start() async throws {
+        // 同一个 bus 装两次 tap 会抛 ObjC 异常直接崩进程，这里必须挡住
+        guard !running else { return }
         guard await Self.requestPermission() else { throw CaptureError.permissionDenied }
+        guard !running else { return } // 等权限期间可能已经被另一路启动
 
         let input = engine.inputNode
         let inputFormat = input.outputFormat(forBus: 0)

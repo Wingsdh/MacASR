@@ -6,7 +6,12 @@ import ServiceManagement
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
-    private let defaults = UserDefaults.standard
+    static let defaultLLMBaseURL = "https://ark.cn-beijing.volces.com/api/v3"
+    static let defaultLLMModel = "doubao-seed-1-6-flash-250828"
+
+    private let defaults: UserDefaults
+    /// 自检模式下为 false：密钥只留在内存里，绝不碰用户真实的 Keychain 条目
+    private let useKeychain: Bool
 
     // MARK: - 快捷键（默认 ⌥Space）
 
@@ -38,38 +43,41 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    // MARK: - 火山 ASR 凭证
+    // MARK: - 火山 ASR 凭证（只支持新版控制台 API Key 单头鉴权）
 
     @Published var asrAPIKey: String {
-        didSet { Keychain.set(asrAPIKey, account: "asr_api_key") }
-    }
-    @Published var asrAppID: String {
-        didSet { defaults.set(asrAppID, forKey: "asrAppID") }
-    }
-    @Published var asrAccessToken: String {
-        didSet { Keychain.set(asrAccessToken, account: "asr_access_token") }
+        didSet { saveSecret(asrAPIKey, account: "asr_api_key") }
     }
     @Published var asrResourceID: String {
         didSet { defaults.set(asrResourceID, forKey: "asrResourceID") }
     }
 
-    // MARK: - 方舟 LLM
+    // MARK: - 大模型纠错（OpenAI 兼容接口，可指向任意服务商）
 
-    @Published var arkAPIKey: String {
-        didSet { Keychain.set(arkAPIKey, account: "ark_api_key") }
+    @Published var llmAPIKey: String {
+        didSet { saveSecret(llmAPIKey, account: "ark_api_key") }
     }
-    @Published var arkModel: String {
-        didSet { defaults.set(arkModel, forKey: "arkModel") }
+    @Published var llmBaseURL: String {
+        didSet { defaults.set(llmBaseURL, forKey: "llmBaseURL") }
+    }
+    @Published var llmModel: String {
+        didSet { defaults.set(llmModel, forKey: "arkModel") }
+    }
+    /// 火山 seed 系列默认会深度思考，发 thinking:disabled 才有低延迟；
+    /// 其他服务商（OpenAI/DeepSeek…）不认这个字段，指过去时要关掉。
+    @Published var llmDisableThinking: Bool {
+        didSet { defaults.set(llmDisableThinking, forKey: "llmDisableThinking") }
     }
 
-    var hasASRCredentials: Bool {
-        !asrAPIKey.isEmpty || (!asrAppID.isEmpty && !asrAccessToken.isEmpty)
-    }
-    var hasArkCredentials: Bool {
-        !arkAPIKey.isEmpty && !arkModel.isEmpty
+    var hasASRCredentials: Bool { !asrAPIKey.isEmpty }
+    var hasLLMCredentials: Bool {
+        !llmAPIKey.isEmpty && !llmModel.isEmpty && !llmBaseURL.isEmpty
     }
 
-    private init() {
+    /// 测试可以塞一个独立的 UserDefaults suite 进来，别污染真实配置
+    init(defaults: UserDefaults = .standard, useKeychain: Bool = true) {
+        self.defaults = defaults
+        self.useKeychain = useKeychain
         hotkeyKeyCode = defaults.object(forKey: "hotkeyKeyCode") != nil
             ? UInt32(defaults.integer(forKey: "hotkeyKeyCode")) : UInt32(kVK_Space)
         hotkeyModifiers = defaults.object(forKey: "hotkeyModifiers") != nil
@@ -81,13 +89,20 @@ final class AppSettings: ObservableObject {
         launchAtLogin = defaults.bool(forKey: "launchAtLogin")
         // bootstrap：允许用 defaults write com.macasr.app bootstrapASRKey/bootstrapArkKey 预置密钥，
         // 首次启动时迁入 Keychain 并删掉明文（App 自己写的 Keychain 条目读取时不会弹授权框）
-        asrAPIKey = Self.loadSecret(defaults, keychain: "asr_api_key", bootstrap: "bootstrapASRKey")
-        asrAppID = defaults.string(forKey: "asrAppID") ?? ""
-        asrAccessToken = Keychain.get("asr_access_token") ?? ""
+        asrAPIKey = useKeychain
+            ? Self.loadSecret(defaults, keychain: "asr_api_key", bootstrap: "bootstrapASRKey") : ""
         // 豆包流式语音识别 2.0（seed-asr）小时版；1.0 用 volc.bigasr.sauc.duration
         asrResourceID = defaults.string(forKey: "asrResourceID") ?? "volc.seedasr.sauc.duration"
-        arkAPIKey = Self.loadSecret(defaults, keychain: "ark_api_key", bootstrap: "bootstrapArkKey")
-        arkModel = defaults.string(forKey: "arkModel") ?? "doubao-seed-1-6-flash-250828"
+        llmAPIKey = useKeychain
+            ? Self.loadSecret(defaults, keychain: "ark_api_key", bootstrap: "bootstrapArkKey") : ""
+        llmBaseURL = defaults.string(forKey: "llmBaseURL") ?? Self.defaultLLMBaseURL
+        llmModel = defaults.string(forKey: "arkModel") ?? Self.defaultLLMModel
+        llmDisableThinking = defaults.object(forKey: "llmDisableThinking") as? Bool ?? true
+    }
+
+    private func saveSecret(_ value: String, account: String) {
+        guard useKeychain else { return }
+        Keychain.set(value, account: account)
     }
 
     private static func loadSecret(_ defaults: UserDefaults, keychain account: String, bootstrap: String) -> String {

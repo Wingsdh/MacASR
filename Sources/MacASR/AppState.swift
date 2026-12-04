@@ -24,9 +24,11 @@ final class AppState: ObservableObject {
     @Published var audioLevel: Float = 0
     @Published var isTextInputMode = false
     @Published var targetAppName = ""
+    /// 热键注册失败（组合被系统或别的 App 占了）
+    @Published var hotkeyUnavailable = false
 
-    let settings = AppSettings.shared
-    let corrections = CorrectionStore()
+    let settings: AppSettings
+    let corrections: CorrectionStore
 
     private let audio = AudioCapture()
     private let injector = TextInjector()
@@ -39,8 +41,16 @@ final class AppState: ObservableObject {
     private var hideTask: Task<Void, Never>?
     /// 会话代数：旧会话的异步回调不允许影响新会话
     private var generation = 0
+    /// 正在启动录音（phase 还没来得及变成 .recording）
+    private var startingUp = false
 
     var isRecording: Bool { phase == .recording }
+
+    /// 自检模式会塞进独立的配置和纠错集目录，别污染用户真实设置
+    init(settings: AppSettings = .shared, correctionsDirectory: URL? = nil) {
+        self.settings = settings
+        self.corrections = CorrectionStore(directory: correctionsDirectory)
+    }
 
     // MARK: - 生命周期
 
@@ -57,7 +67,9 @@ final class AppState: ObservableObject {
     }
 
     func applyHotkey() {
-        hotkey.register(keyCode: settings.hotkeyKeyCode, modifiers: settings.hotkeyModifiers)
+        hotkeyUnavailable = !hotkey.register(
+            keyCode: settings.hotkeyKeyCode, modifiers: settings.hotkeyModifiers)
+        objectWillChange.send() // hotkeyDescription 是计算属性，手动催一次刷新
     }
 
     /// 录制快捷键时要暂停全局热键，避免按键被自己吃掉
@@ -72,6 +84,10 @@ final class AppState: ObservableObject {
     func toggle() {
         switch phase {
         case .idle, .done, .failed:
+            // startRecording 要 await 焦点检测（Chromium 场景要等 200ms）才会把 phase 置成
+            // .recording，这中间再按一次快捷键会并发起第二路录音，重复 installTap 直接崩。
+            guard !startingUp else { return }
+            startingUp = true
             Task { await startRecording() }
         case .recording:
             Task { await stopAndFinalize() }
@@ -83,6 +99,7 @@ final class AppState: ObservableObject {
     // MARK: - 开始录音
 
     private func startRecording() async {
+        defer { startingUp = false } // 函数返回时录音要么已经跑起来，要么已经失败退出
         guard settings.hasASRCredentials else {
             showTransient(.failed("请先在设置里填写火山语音 API Key"), seconds: 3)
             NSApp.sendAction(#selector(AppDelegate.openSettings), to: nil, from: nil)
@@ -101,6 +118,8 @@ final class AppState: ObservableObject {
         let snap = trusted
             ? await FocusDetector.capture()
             : FocusSnapshot(mode: .clipboard, isSecure: false, appName: "", element: nil)
+        // 焦点检测是异步的，等它的这段时间里会话可能已经被取消/重开
+        guard generation == gen else { return }
         snapshot = snap
         isTextInputMode = snap.mode == .textInput
         targetAppName = snap.appName
@@ -111,8 +130,6 @@ final class AppState: ObservableObject {
             .map(\.right)
         let client = VolcASRClient(config: VolcASRConfig(
             apiKey: settings.asrAPIKey,
-            appID: settings.asrAppID,
-            accessToken: settings.asrAccessToken,
             resourceID: settings.asrResourceID,
             hotwords: hotwords))
         asr = client
@@ -190,10 +207,14 @@ final class AppState: ObservableObject {
         // LLM 终稿纠错
         var corrected = rawText
         var llmNote = ""
-        if settings.llmEnabled, settings.hasArkCredentials {
+        if settings.llmEnabled, settings.hasLLMCredentials {
             phase = .correcting
             do {
-                let ark = ArkClient(config: ArkConfig(apiKey: settings.arkAPIKey, model: settings.arkModel))
+                let ark = ArkClient(config: ArkConfig(
+                    apiKey: settings.llmAPIKey,
+                    model: settings.llmModel,
+                    baseURL: settings.llmBaseURL,
+                    disableThinking: settings.llmDisableThinking))
                 corrected = corrections.apply(try await ark.correct(rawText, glossary: corrections.glossaryPrompt()))
             } catch {
                 llmNote = "（AI 纠错失败，保留原文）"

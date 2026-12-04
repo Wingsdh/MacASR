@@ -4,7 +4,7 @@ APP_BUNDLE = $(BUILD_DIR)/$(APP).app
 # 默认 ad-hoc 签名；有开发者证书可 make app CODESIGN_ID="Developer ID Application: ..."
 CODESIGN_ID ?= -
 
-.PHONY: build release test app run install clean
+.PHONY: build release test uitest check app run install clean
 
 build:
 	swift build
@@ -14,6 +14,25 @@ release:
 
 test:
 	swift test
+
+# GUI 自动化自检：真开窗、真投递按键，验证粘贴/快捷键录制这些单测覆盖不到的路径。
+# 键盘事件只送 key window，而 key window 要求 App 处于激活态：
+#   - 必须用 open（LaunchServices）启动，直接跑二进制拿不到激活权限；
+#   - 必须去掉 LSUIElement，菜单栏应用 open 起来不会被激活。
+# 所以自检跑的是同一份二进制、单独一个 .app 壳。
+UITEST_APP = $(BUILD_DIR)/$(APP)SelfTest.app
+UITEST_LOG = $(BUILD_DIR)/selftest.log
+uitest: app
+	@rm -rf $(UITEST_APP) $(UITEST_LOG)
+	@cp -R $(APP_BUNDLE) $(UITEST_APP)
+	@/usr/libexec/PlistBuddy -c "Delete :LSUIElement" $(UITEST_APP)/Contents/Info.plist
+	@/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.macasr.app.selftest" $(UITEST_APP)/Contents/Info.plist
+	@codesign --force --sign "$(CODESIGN_ID)" $(UITEST_APP) 2>/dev/null
+	@open -W -n $(UITEST_APP) --args --selftest --log $(abspath $(UITEST_LOG))
+	@cat $(UITEST_LOG)
+	@grep -q '^EXIT 0$$' $(UITEST_LOG) || (echo "❌ 自检未通过"; exit 1)
+
+check: test uitest
 
 app: release
 	rm -rf $(APP_BUNDLE)

@@ -7,14 +7,39 @@ import MacASRCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let appState = AppState()
+    enum Mode {
+        case normal
+        /// 只装主菜单，然后跑自检并退出：不占状态栏、不注册全局热键、不弹权限框
+        case selfTest
+    }
+
+    let mode: Mode
+    let appState: AppState
 
     private var statusItem: NSStatusItem?
     private var settingsWindow: SettingsWindowController?
     private var toggleMenuItem: NSMenuItem?
     private var cancellables = Set<AnyCancellable>()
 
+    init(mode: Mode = .normal) {
+        self.mode = mode
+        self.appState = mode == .selfTest ? SelfTest.makeState() : AppState()
+        super.init()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 主菜单必须在任何窗口之前装好：⌘V 这类编辑快捷键全靠它分发
+        AppMenu.install(target: self, settingsAction: #selector(openSettings))
+
+        if mode == .selfTest {
+            Task { @MainActor in
+                let code = await SelfTest.run(state: appState)
+                fflush(stdout)
+                exit(code)
+            }
+            return
+        }
+
         appState.setUp()
         setUpStatusItem()
         requestPermissionsUpFront()
@@ -22,6 +47,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appState.$phase
             .receive(on: DispatchQueue.main)
             .sink { [weak self] phase in self?.updateStatusIcon(for: phase) }
+            .store(in: &cancellables)
+
+        // 改完快捷键，菜单里那行「开始听写（⌥Space）」也得跟着变
+        appState.settings.$hotkeyKeyCode
+            .combineLatest(appState.settings.$hotkeyModifiers)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in
+                guard let self else { return }
+                self.updateStatusIcon(for: self.appState.phase)
+            }
             .store(in: &cancellables)
     }
 
